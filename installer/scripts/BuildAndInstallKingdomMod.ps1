@@ -361,6 +361,169 @@ function Ensure-MelonLoaderDotnetRuntimes {
     }
 }
 
+# ---- BEGIN Invoke-DotnetBuild helper (copy of tools/common.ps1; keep in sync with it) ----
+# Runs a child process with stdout/stderr redirected to temp files, echoes new
+# output as it appears (so it lands in the installer transcript), prints a
+# heartbeat every $HeartbeatSec, and kills the whole child tree if it runs past
+# $TimeoutSec. Written to work on Windows PowerShell 5.1 and pwsh 7.
+
+function ConvertTo-ProcessArgument {
+    param([AllowEmptyString()][string]$Value)
+    if ($Value.Length -eq 0) { return '""' }
+    if ($Value -notmatch '[\s"()]') { return $Value }
+    # Windows command-line escaping: double the backslashes before any quote and before the closing quote.
+    $escaped = $Value -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Read-NewProcessOutput {
+    # Returns text appended to $Path since $Offset.Value, and advances the offset.
+    param(
+        [Parameter(Mandatory=$true)][string]$Path,
+        [Parameter(Mandatory=$true)][ref]$Offset
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        if ($fs.Length -le $Offset.Value) { return '' }
+        $fs.Position = $Offset.Value
+        $buffer = [byte[]]::new([int]($fs.Length - $Offset.Value))
+        $read = $fs.Read($buffer, 0, $buffer.Length)
+        $Offset.Value += $read
+    } finally {
+        $fs.Dispose()
+    }
+    return [System.Text.Encoding]::Default.GetString($buffer, 0, $read)
+}
+
+function Write-NewProcessOutput {
+    # Echoes new output; returns $true if anything was printed.
+    param(
+        [Parameter(Mandatory=$true)][string]$Path,
+        [Parameter(Mandatory=$true)][ref]$Offset
+    )
+    $text = Read-NewProcessOutput -Path $Path -Offset $Offset
+    if ($text.Trim().Length -eq 0) { return $false }
+    Write-Host $text.TrimEnd()
+    return $true
+}
+
+function Stop-ProcessTree {
+    param([Parameter(Mandatory=$true)][System.Diagnostics.Process]$Process)
+    try {
+        if (-not $Process.HasExited) {
+            # /T kills the whole tree (MSBuild nodes, compiler children); cmd keeps taskkill's own output off the pipeline.
+            & cmd.exe /d /c "taskkill /PID $($Process.Id) /T /F >nul 2>&1" | Out-Null
+        }
+    } catch { }
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch { }
+}
+
+function Invoke-ProcessWithHeartbeat {
+    # Returns the child's exit code. Throws if the child exceeds $TimeoutSec (after killing its tree).
+    param(
+        [Parameter(Mandatory=$true)][string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [Parameter(Mandatory=$true)][string]$Label,
+        [int]$TimeoutSec = 600,
+        [int]$HeartbeatSec = 30,
+        [hashtable]$Environment = @{},
+        [string]$LogHint = (Join-Path $env:TEMP 'KingdomModMsi-BuildAndInstall.log')
+    )
+
+    $id = [guid]::NewGuid().ToString('N')
+    $stdoutFile = Join-Path $env:TEMP "kingdommod-$id.out.txt"
+    $stderrFile = Join-Path $env:TEMP "kingdommod-$id.err.txt"
+    $offsetOut = 0
+    $offsetErr = 0
+
+    $startParams = @{
+        FilePath               = $FilePath
+        NoNewWindow            = $true
+        PassThru               = $true
+        RedirectStandardOutput = $stdoutFile
+        RedirectStandardError  = $stderrFile
+    }
+    $quotedArgs = @($ArgumentList | ForEach-Object { ConvertTo-ProcessArgument -Value ([string]$_) })
+    if ($quotedArgs.Count -gt 0) { $startParams['ArgumentList'] = ($quotedArgs -join ' ') }
+
+    $savedEnv = @{}
+    foreach ($key in $Environment.Keys) {
+        $savedEnv[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key])
+    }
+
+    $proc = $null
+    try {
+        Write-Host "  [$Label] started (timeout ${TimeoutSec}s, heartbeat every ${HeartbeatSec}s)"
+        $start = Get-Date
+        $lastBeat = $start
+        $lastOutput = $start
+        $proc = Start-Process @startParams
+        # Cache the handle now: without it, ExitCode can come back empty once the child has exited (PS 5.1).
+        $null = $proc.Handle
+
+        while (-not $proc.HasExited) {
+            if (Write-NewProcessOutput -Path $stdoutFile -Offset ([ref]$offsetOut)) { $lastOutput = Get-Date }
+            if (Write-NewProcessOutput -Path $stderrFile -Offset ([ref]$offsetErr)) { $lastOutput = Get-Date }
+
+            $now = Get-Date
+            if (($now - $start).TotalSeconds -ge $TimeoutSec) {
+                Stop-ProcessTree -Process $proc
+                $null = $proc.WaitForExit(10000)
+                Write-NewProcessOutput -Path $stdoutFile -Offset ([ref]$offsetOut) | Out-Null
+                Write-NewProcessOutput -Path $stderrFile -Offset ([ref]$offsetErr) | Out-Null
+                throw ("Build step '$Label' did not finish within $TimeoutSec seconds and was stopped. " +
+                    "This usually means a hung .NET build server or antivirus (Windows Security > Protection history) " +
+                    "quarantining or locking newly built DLLs. Check antivirus quarantine for the Cpp2IL/KingdomMod output folders, " +
+                    "restart the computer, then rerun the KingdomMod installer. Full log: $LogHint")
+            }
+            if (($now - $lastBeat).TotalSeconds -ge $HeartbeatSec) {
+                $elapsed = [TimeSpan]::FromSeconds([int]($now - $start).TotalSeconds).ToString('hh\:mm\:ss')
+                $quiet = [int]($now - $lastOutput).TotalSeconds
+                Write-Host "  [$Label] still running - elapsed $elapsed, last output ${quiet}s ago"
+                $lastBeat = $now
+            }
+            Start-Sleep -Milliseconds 500
+        }
+
+        $proc.WaitForExit()
+        Write-NewProcessOutput -Path $stdoutFile -Offset ([ref]$offsetOut) | Out-Null
+        Write-NewProcessOutput -Path $stderrFile -Offset ([ref]$offsetErr) | Out-Null
+        return [int]$proc.ExitCode
+    } finally {
+        foreach ($key in $Environment.Keys) {
+            [Environment]::SetEnvironmentVariable($key, $savedEnv[$key])
+        }
+        Remove-Item -LiteralPath $stdoutFile, $stderrFile -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-DotnetBuild {
+    # Runs `dotnet build` with build servers disabled, streamed output, heartbeat and timeout.
+    # Throws on timeout or non-zero exit code.
+    param(
+        [Parameter(Mandatory=$true)][string]$Dotnet,
+        [Parameter(Mandatory=$true)][string]$Project,
+        [Parameter(Mandatory=$true)][string]$Label,
+        [string]$Configuration = 'Release',
+        [string]$Framework,
+        [string[]]$ExtraArgs = @(),
+        [int]$TimeoutSec = 600,
+        [string]$LogHint = (Join-Path $env:TEMP 'KingdomModMsi-BuildAndInstall.log')
+    )
+
+    $buildArgs = @('build', $Project, '-c', $Configuration, '--nologo', '--disable-build-servers', '-nr:false', '-p:UseSharedCompilation=false')
+    if ($Framework) { $buildArgs += @('-f', $Framework) }
+    $buildArgs += $ExtraArgs
+
+    $code = Invoke-ProcessWithHeartbeat -FilePath $Dotnet -ArgumentList $buildArgs -Label $Label `
+        -TimeoutSec $TimeoutSec -Environment @{ MSBUILDDISABLENODEREUSE = '1' } -LogHint $LogHint
+    if ($code -ne 0) { throw "$Label build failed with exit code $code. Full log: $LogHint" }
+}
+# ---- END Invoke-DotnetBuild helper ----
+
 function Stop-DotnetBuildServers {
     param([Parameter(Mandatory=$true)][string]$SupportDir)
 
@@ -611,8 +774,11 @@ function Install-PatchedCpp2IL {
     }
 
     Write-Host 'Building and installing patched Cpp2IL from source on this machine...'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script -GameDir $GameDir
-    if ($LASTEXITCODE -ne 0) { throw 'Patched Cpp2IL source build/install failed.' }
+    # Bounded: a hung nested build must not stall the MSI forever. The nested script's own dotnet builds have shorter timeouts.
+    $nestedExit = Invoke-ProcessWithHeartbeat -FilePath 'powershell.exe' `
+        -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-GameDir', $GameDir) `
+        -Label 'patched Cpp2IL setup' -TimeoutSec 1500 -LogHint $logPath
+    if ($nestedExit -ne 0) { throw 'Patched Cpp2IL source build/install failed.' }
 }
 
 function Test-PatchedCpp2ILReady {
@@ -960,8 +1126,7 @@ Generate-Refs -GameDir $game -SourceRoot $sourceRoot -LaunchTimeoutSec $LaunchTi
 $script:InstallStage = 'building KingdomMod DLLs'
 $dotnet = Resolve-Dotnet -SupportDir $support
 Write-Host 'Building KingdomMod DLLs on this machine...'
-& $dotnet build (Join-Path $sourceRoot 'KingdomMod.sln') -c Release
-if ($LASTEXITCODE -ne 0) { throw 'KingdomMod build failed.' }
+Invoke-DotnetBuild -Dotnet $dotnet -Project (Join-Path $sourceRoot 'KingdomMod.sln') -Label 'KingdomMod solution' -TimeoutSec 1200 -LogHint $logPath
 
 $script:InstallStage = 'copying KingdomMod DLLs'
 $modsDir = Join-Path $game 'Mods'
