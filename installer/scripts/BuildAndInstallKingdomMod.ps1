@@ -378,32 +378,44 @@ function ConvertTo-ProcessArgument {
 }
 
 function Read-NewProcessOutput {
-    # Returns text appended to $Path since $Offset.Value, and advances the offset.
+    # Returns text appended to $Path since $State.Offset, and advances the offset.
+    # $State.Decoder is persistent per stream so a multi-byte character split
+    # across two reads is not garbled. A transient lock on the temp file (for
+    # example an antivirus scan) only delays the echo; it must not abort a
+    # healthy build, so IOException returns no text without advancing.
     param(
         [Parameter(Mandatory=$true)][string]$Path,
-        [Parameter(Mandatory=$true)][ref]$Offset
+        [Parameter(Mandatory=$true)][hashtable]$State,
+        [switch]$Flush
     )
     if (-not (Test-Path -LiteralPath $Path)) { return '' }
-    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
     try {
-        if ($fs.Length -le $Offset.Value) { return '' }
-        $fs.Position = $Offset.Value
-        $buffer = [byte[]]::new([int]($fs.Length - $Offset.Value))
-        $read = $fs.Read($buffer, 0, $buffer.Length)
-        $Offset.Value += $read
-    } finally {
-        $fs.Dispose()
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            if ($fs.Length -le $State.Offset -and -not $Flush) { return '' }
+            $fs.Position = $State.Offset
+            $buffer = [byte[]]::new([int][Math]::Max(0, $fs.Length - $State.Offset))
+            $read = if ($buffer.Length -gt 0) { $fs.Read($buffer, 0, $buffer.Length) } else { 0 }
+            $State.Offset += $read
+        } finally {
+            $fs.Dispose()
+        }
+    } catch [System.IO.IOException] {
+        return ''
     }
-    return [System.Text.Encoding]::Default.GetString($buffer, 0, $read)
+    $chars = [char[]]::new($read + 16)
+    $count = $State.Decoder.GetChars($buffer, 0, $read, $chars, 0, [bool]$Flush)
+    return [string]::new($chars, 0, $count)
 }
 
 function Write-NewProcessOutput {
     # Echoes new output; returns $true if anything was printed.
     param(
         [Parameter(Mandatory=$true)][string]$Path,
-        [Parameter(Mandatory=$true)][ref]$Offset
+        [Parameter(Mandatory=$true)][hashtable]$State,
+        [switch]$Flush
     )
-    $text = Read-NewProcessOutput -Path $Path -Offset $Offset
+    $text = Read-NewProcessOutput -Path $Path -State $State -Flush:$Flush
     if ($text.Trim().Length -eq 0) { return $false }
     Write-Host $text.TrimEnd()
     return $true
@@ -429,14 +441,14 @@ function Invoke-ProcessWithHeartbeat {
         [int]$TimeoutSec = 600,
         [int]$HeartbeatSec = 30,
         [hashtable]$Environment = @{},
-        [string]$LogHint = (Join-Path $env:TEMP 'KingdomModMsi-BuildAndInstall.log')
+        [string]$LogHint = (Join-Path ([System.IO.Path]::GetTempPath()) 'KingdomModMsi-BuildAndInstall.log')
     )
 
     $id = [guid]::NewGuid().ToString('N')
-    $stdoutFile = Join-Path $env:TEMP "kingdommod-$id.out.txt"
-    $stderrFile = Join-Path $env:TEMP "kingdommod-$id.err.txt"
-    $offsetOut = 0
-    $offsetErr = 0
+    $stdoutFile = Join-Path ([System.IO.Path]::GetTempPath()) "kingdommod-$id.out.txt"
+    $stderrFile = Join-Path ([System.IO.Path]::GetTempPath()) "kingdommod-$id.err.txt"
+    $stateOut = @{ Offset = 0; Decoder = [Console]::OutputEncoding.GetDecoder() }
+    $stateErr = @{ Offset = 0; Decoder = [Console]::OutputEncoding.GetDecoder() }
 
     $startParams = @{
         FilePath               = $FilePath
@@ -465,15 +477,15 @@ function Invoke-ProcessWithHeartbeat {
         $null = $proc.Handle
 
         while (-not $proc.HasExited) {
-            if (Write-NewProcessOutput -Path $stdoutFile -Offset ([ref]$offsetOut)) { $lastOutput = Get-Date }
-            if (Write-NewProcessOutput -Path $stderrFile -Offset ([ref]$offsetErr)) { $lastOutput = Get-Date }
+            if (Write-NewProcessOutput -Path $stdoutFile -State $stateOut) { $lastOutput = Get-Date }
+            if (Write-NewProcessOutput -Path $stderrFile -State $stateErr) { $lastOutput = Get-Date }
 
             $now = Get-Date
             if (($now - $start).TotalSeconds -ge $TimeoutSec) {
                 Stop-ProcessTree -Process $proc
                 $null = $proc.WaitForExit(10000)
-                Write-NewProcessOutput -Path $stdoutFile -Offset ([ref]$offsetOut) | Out-Null
-                Write-NewProcessOutput -Path $stderrFile -Offset ([ref]$offsetErr) | Out-Null
+                Write-NewProcessOutput -Path $stdoutFile -State $stateOut -Flush | Out-Null
+                Write-NewProcessOutput -Path $stderrFile -State $stateErr -Flush | Out-Null
                 throw ("Build step '$Label' did not finish within $TimeoutSec seconds and was stopped. " +
                     "This usually means a hung .NET build server or antivirus (Windows Security > Protection history) " +
                     "quarantining or locking newly built DLLs. Check antivirus quarantine for the Cpp2IL/KingdomMod output folders, " +
@@ -489,10 +501,16 @@ function Invoke-ProcessWithHeartbeat {
         }
 
         $proc.WaitForExit()
-        Write-NewProcessOutput -Path $stdoutFile -Offset ([ref]$offsetOut) | Out-Null
-        Write-NewProcessOutput -Path $stderrFile -Offset ([ref]$offsetErr) | Out-Null
+        Write-NewProcessOutput -Path $stdoutFile -State $stateOut -Flush | Out-Null
+        Write-NewProcessOutput -Path $stderrFile -State $stateErr -Flush | Out-Null
         return [int]$proc.ExitCode
     } finally {
+        # Never leave the child running: an error in the polling loop must not
+        # orphan a build that rollback then deletes files underneath.
+        if ($proc -and -not $proc.HasExited) {
+            Stop-ProcessTree -Process $proc
+            $null = $proc.WaitForExit(5000)
+        }
         foreach ($key in $Environment.Keys) {
             [Environment]::SetEnvironmentVariable($key, $savedEnv[$key])
         }
@@ -511,7 +529,7 @@ function Invoke-DotnetBuild {
         [string]$Framework,
         [string[]]$ExtraArgs = @(),
         [int]$TimeoutSec = 600,
-        [string]$LogHint = (Join-Path $env:TEMP 'KingdomModMsi-BuildAndInstall.log')
+        [string]$LogHint = (Join-Path ([System.IO.Path]::GetTempPath()) 'KingdomModMsi-BuildAndInstall.log')
     )
 
     $buildArgs = @('build', $Project, '-c', $Configuration, '--nologo', '--disable-build-servers', '-nr:false', '-p:UseSharedCompilation=false')
@@ -775,10 +793,10 @@ function Install-PatchedCpp2IL {
 
     Write-Host 'Building and installing patched Cpp2IL from source on this machine...'
     # Bounded: a hung nested build must not stall the MSI forever. The nested script's own dotnet builds have shorter timeouts.
-    $nestedExit = Invoke-ProcessWithHeartbeat -FilePath 'powershell.exe' `
+    $nestedExit = Invoke-ProcessWithHeartbeat -FilePath (Join-Path $PSHOME 'powershell.exe') `
         -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-GameDir', $GameDir) `
-        -Label 'patched Cpp2IL setup' -TimeoutSec 1500 -LogHint $logPath
-    if ($nestedExit -ne 0) { throw 'Patched Cpp2IL source build/install failed.' }
+        -Label 'patched Cpp2IL setup' -TimeoutSec 2100 -LogHint $logPath
+    if ($nestedExit -ne 0) { throw "Patched Cpp2IL source build/install failed (exit code $nestedExit). Full log: $logPath" }
 }
 
 function Test-PatchedCpp2ILReady {

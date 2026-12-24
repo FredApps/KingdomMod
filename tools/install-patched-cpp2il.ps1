@@ -272,7 +272,7 @@ if (-not (Test-Path (Join-Path $source 'Cpp2IL.exe'))) {
     # Cpp2IL doesn't use the game interop refs so the guard is irrelevant here.
     # Invoke-DotnetBuild (tools/common.ps1): build servers disabled, output streamed, heartbeat, timeout.
     Invoke-DotnetBuild -Dotnet $dotnet -Project $project -Label 'patched Cpp2IL (net8.0)' -Framework 'net8.0' `
-        -ExtraArgs @('-p:SkipRefsCheck=true') -TimeoutSec 600
+        -ExtraArgs @('-p:SkipRefsCheck=true') -TimeoutSec 900
 
     $pluginProj = Join-Path $srcRoot 'Cpp2IL.Plugin.StrippedCodeRegSupport\Cpp2IL.Plugin.StrippedCodeRegSupport.csproj'
     if (Test-Path $pluginProj) {
