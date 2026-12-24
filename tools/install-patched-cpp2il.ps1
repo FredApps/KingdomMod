@@ -270,14 +270,15 @@ if (-not (Test-Path (Join-Path $source 'Cpp2IL.exe'))) {
     # -f net8.0 is required: the source also lists net472 which we don't build.
     # SkipRefsCheck=true: refs/ is not yet populated at this point in the MSI flow;
     # Cpp2IL doesn't use the game interop refs so the guard is irrelevant here.
-    & $dotnet build $project -c Release -f net8.0 --nologo -p:SkipRefsCheck=true
-    if ($LASTEXITCODE -ne 0) { throw "Patched Cpp2IL build failed." }
+    # Invoke-DotnetBuild (tools/common.ps1): build servers disabled, output streamed, heartbeat, timeout.
+    Invoke-DotnetBuild -Dotnet $dotnet -Project $project -Label 'patched Cpp2IL (net8.0)' -Framework 'net8.0' `
+        -ExtraArgs @('-p:SkipRefsCheck=true') -TimeoutSec 900
 
     $pluginProj = Join-Path $srcRoot 'Cpp2IL.Plugin.StrippedCodeRegSupport\Cpp2IL.Plugin.StrippedCodeRegSupport.csproj'
     if (Test-Path $pluginProj) {
         Write-Host "Building StrippedCodeRegSupport plugin..."
-        & $dotnet build $pluginProj -c Release -f net8.0 --nologo -p:SkipRefsCheck=true
-        if ($LASTEXITCODE -ne 0) { throw "Plugin build failed." }
+        Invoke-DotnetBuild -Dotnet $dotnet -Project $pluginProj -Label 'StrippedCodeRegSupport plugin' -Framework 'net8.0' `
+            -ExtraArgs @('-p:SkipRefsCheck=true') -TimeoutSec 300
     }
 }
 
