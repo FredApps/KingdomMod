@@ -12,6 +12,8 @@ param(
 
     [int]$MsiUiLevel = 2,
 
+    [string]$BepInExWarningShown,
+
     [string]$DotNetSdkVersion = '8.0.421',
 
     [int]$LaunchTimeoutSec = 900
@@ -29,6 +31,7 @@ $script:CleanupSupportDir = $null
 $script:CleanupAddedDefenderExclusion = $false
 $script:CleanupInstalledMelonLoader = $false
 $script:CleanupCopiedDlls = [System.Collections.Generic.List[string]]::new()
+$script:CleanupStopGameProcesses = $false
 $script:InstallStage = 'starting install'
 $script:SetupLaunchNoticeShown = $false
 $script:IsUpgradeInstall = -not [string]::IsNullOrWhiteSpace($PreviousInstallFolder)
@@ -38,7 +41,10 @@ try { Start-Transcript -Path $logPath -Append | Out-Null } catch { }
 trap {
     Write-Host "KingdomMod MSI install failed during $script:InstallStage: $($_.Exception.Message)"
     if ($script:CleanupSupportDir) { try { Stop-DotnetBuildServers -SupportDir $script:CleanupSupportDir } catch { } }
-    if ($script:CleanupGameDir) { try { Stop-GameProcesses -GameDir $script:CleanupGameDir } catch { } }
+    # Only stop game processes once the installer itself may have launched the
+    # game for the setup pass; never kill a game the user already had running
+    # when an early step (for example declining the BepInEx warning) fails.
+    if ($script:CleanupStopGameProcesses -and $script:CleanupGameDir) { try { Stop-GameProcesses -GameDir $script:CleanupGameDir } catch { } }
     try { Invoke-InstallRollback } catch { Write-Host "KingdomMod rollback failed: $($_.Exception.Message)" }
     try { Stop-Transcript | Out-Null } catch { }
     exit 1
@@ -748,6 +754,91 @@ Virus & threat protection -> Manage settings -> Exclusions -> Add or remove excl
     }
 }
 
+function Get-BepInExMarkers {
+    param([Parameter(Mandatory=$true)][string]$GameDir)
+
+    # BepInEx (via UnityDoorstop) and MelonLoader use different proxy DLLs
+    # (winhttp.dll vs version.dll), so their files coexist in the game folder,
+    # but both bootstrap their own runtime and IL2CPP interop generation.
+    # Running both at once is unsupported: one loader can win and the other
+    # fail, or the game can crash. Detect the markers so the user is warned
+    # before the installer changes anything or launches the setup pass.
+    $markers = @()
+    if (Test-Path -LiteralPath (Join-Path $GameDir 'BepInEx') -PathType Container) {
+        $markers += 'BepInEx folder'
+    }
+    if ((Test-Path -LiteralPath (Join-Path $GameDir 'winhttp.dll') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $GameDir 'doorstop_config.ini') -PathType Leaf)) {
+        $markers += 'winhttp.dll + doorstop_config.ini (UnityDoorstop)'
+    }
+    if (Test-Path -LiteralPath (Join-Path $GameDir '.doorstop_version') -PathType Leaf) {
+        $markers += '.doorstop_version'
+    }
+    return $markers
+}
+
+function Confirm-NoBepInExConflict {
+    param([Parameter(Mandatory=$true)][string]$GameDir)
+
+    $markers = @(Get-BepInExMarkers -GameDir $GameDir)
+    if ($markers.Count -eq 0) { return }
+
+    $message = @"
+BepInEx appears to be installed in this game folder:
+
+$GameDir
+
+Detected: $($markers -join '; ')
+
+KingdomMod is built on MelonLoader. BepInEx and MelonLoader cannot reliably run at the same time: the game may crash, or one loader's mods may stop working. KingdomMod does not remove or change your BepInEx install.
+
+If you use BepInEx mods (for example from Nexus Mods), they will not work together with KingdomMod until loader coexistence is supported. To use KingdomMod, remove BepInEx first (the BepInEx folder, winhttp.dll, doorstop_config.ini, and .doorstop_version if present), then run this installer again.
+
+Choose Yes to continue installing KingdomMod anyway, or No to cancel without changing anything.
+"@
+
+    Write-Warning $message
+    # Only the exact affirmative value the preflight sets counts.
+    if ($BepInExWarningShown -eq '1') {
+        Write-Host 'BepInEx warning was already shown by the MSI preflight before any files were installed; continuing as the user chose there.'
+        return
+    }
+    if ($MsiUiLevel -lt 4) {
+        Write-Host 'Quiet install: continuing despite the BepInEx warning above.'
+        return
+    }
+
+    $continue = $null
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $result = [System.Windows.Forms.MessageBox]::Show(
+            $message,
+            'KingdomMod: BepInEx detected',
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Warning,
+            [System.Windows.Forms.MessageBoxDefaultButton]::Button2
+        )
+        $continue = ($result -eq [System.Windows.Forms.DialogResult]::Yes)
+    } catch {
+        try {
+            $shell = New-Object -ComObject WScript.Shell
+            # 4 = Yes/No buttons, 48 = warning icon, 256 = second button (No) default.
+            $result = $shell.Popup($message, 0, 'KingdomMod: BepInEx detected', 308)
+            $continue = ($result -eq 6)
+        } catch {
+            Write-Host "Could not show BepInEx warning dialog: $($_.Exception.Message)"
+        }
+    }
+
+    if ($null -eq $continue) {
+        throw 'BepInEx was detected in the game folder and the installer could not ask whether to continue. Remove BepInEx (the BepInEx folder, winhttp.dll, doorstop_config.ini, and .doorstop_version if present) or run the installer interactively. Full log: ' + $logPath
+    }
+    if (-not $continue) {
+        throw 'Installation cancelled by the user because BepInEx is installed in the game folder. Nothing was changed.'
+    }
+    Write-Host 'User chose to continue installing KingdomMod despite the BepInEx warning.'
+}
+
 function Set-OfflineGeneration {
     param(
         [Parameter(Mandatory=$true)][string]$GameDir,
@@ -1062,11 +1153,18 @@ function Generate-Refs {
 }
 
 $game = Resolve-GameDir -Path $GameDir
-$script:CleanupGameDir = $game
 $exe = Join-Path $game 'KingdomTwoCrowns.exe'
 if (-not (Test-Path $exe)) {
     throw "The selected folder is not a Kingdom Two Crowns install: $game"
 }
+
+# Warn before changing anything (Defender exclusion, MelonLoader install, or
+# the setup launch) if BepInEx is present: it conflicts with MelonLoader.
+$script:InstallStage = 'checking for BepInEx'
+Confirm-NoBepInExConflict -GameDir $game
+# Rollback ownership starts only after the user has accepted continuing, so
+# declining the warning cannot trigger cleanup against their game folder.
+$script:CleanupGameDir = $game
 
 if ($script:IsUpgradeInstall) {
     Write-Host "Existing KingdomMod install detected at '$PreviousInstallFolder'; skipping Defender exclusion setup."
@@ -1139,6 +1237,7 @@ if ($script:IsUpgradeInstall -and (Test-GeneratedInteropReady -GameDir $game)) {
 $script:InstallStage = 'installing MelonLoader .NET runtimes'
 Ensure-MelonLoaderDotnetRuntimes -GameDir $game -SupportDir $support -DotNetSdkVersion $DotNetSdkVersion
 $script:InstallStage = 'generating IL2CPP references'
+$script:CleanupStopGameProcesses = $true
 Generate-Refs -GameDir $game -SourceRoot $sourceRoot -LaunchTimeoutSec $LaunchTimeoutSec
 
 $script:InstallStage = 'building KingdomMod DLLs'

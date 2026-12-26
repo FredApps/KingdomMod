@@ -14,6 +14,7 @@
     <Icon Id="KingdomModIcon" SourceFile="$(var.InstallerDir)\assets\KingdomMod.ico" />
 
     <Property Id="DEFENDEREXCLUSIONACCEPTED" Secure="yes" />
+    <Property Id="BEPINEXWARNINGSHOWN" Secure="yes" />
     <Property Id="ARPPRODUCTICON" Value="KingdomModIcon" />
 
     <Property Id="PREVIOUSKINGDOMMODINSTALLFOLDER_RAW" Secure="yes">
@@ -126,6 +127,7 @@
 
     <Property Id="INSTALLFOLDER" Secure="yes" />
 
+    <SetProperty Id="BEPINEXWARNINGSHOWN" Action="ResetBepInExWarningShown" Value="" Before="BepInExPreflight" Sequence="execute" />
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderFromPreviousKingdomMod" Value="[PREVIOUSKINGDOMMODINSTALLFOLDER_RAW]" Before="CostFinalize" Sequence="both" Condition="PREVIOUSKINGDOMMODINSTALLFOLDER" />
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderFromSteamHkcuApp" Value="[STEAMKINGDOMTWOCROWNSFOLDER_HKCU_RAW]" Before="CostFinalize" Sequence="both" Condition="NOT INSTALLFOLDER AND STEAMKINGDOMTWOCROWNSFOLDER_HKCU AND NOT Installed" />
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderFromSteam" Value="[STEAMKINGDOMTWOCROWNSFOLDER_RAW]" Before="CostFinalize" Sequence="both" Condition="NOT INSTALLFOLDER AND STEAMKINGDOMTWOCROWNSFOLDER AND NOT Installed" />
@@ -249,6 +251,23 @@
       <ComponentGroupRef Id="KingdomModPayload" />
     </Feature>
 
+
+    <!-- Immediate preflight, sequenced before InstallValidate so it runs
+         before InstallFiles or any other side effect (including on major
+         upgrade): if BepInEx is present, warn and let the user cancel with
+         nothing changed. The game folder is read from the INSTALLFOLDER
+         property inside the script, never embedded in script text. Quiet
+         installs skip it; the deferred script logs the warning there. The
+         script sets BEPINEXWARNINGSHOWN only when a warning was actually
+         shown and accepted. -->
+    <Binary Id="BepInExPreflightScript" SourceFile="$(var.InstallerDir)\scripts\BepInExPreflight.vbs" />
+    <CustomAction
+      Id="BepInExPreflight"
+      BinaryRef="BepInExPreflightScript"
+      VBScriptCall="BepInExPreflight"
+      Execute="immediate"
+      Return="check" />
+
     <CustomAction
       Id="BuildAndInstallKingdomMod"
       Directory="INSTALLFOLDER"
@@ -268,7 +287,7 @@
     <CustomAction
       Id="SetBuildAndInstallKingdomModData"
       Property="BuildAndInstallKingdomMod"
-      Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#BuildAndInstallScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot; -DefenderExclusionAccepted &quot;[DEFENDEREXCLUSIONACCEPTED]&quot; -PreviousInstallFolder &quot;[PREVIOUSKINGDOMMODINSTALLFOLDER]&quot; -PreviousOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODOWNSMELONLOADER]&quot; -PreviousLegacyOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODLEGACYOWNSMELONLOADER]&quot; -MsiUiLevel &quot;[UILevel]&quot;" />
+      Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#BuildAndInstallScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot; -DefenderExclusionAccepted &quot;[DEFENDEREXCLUSIONACCEPTED]&quot; -PreviousInstallFolder &quot;[PREVIOUSKINGDOMMODINSTALLFOLDER]&quot; -PreviousOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODOWNSMELONLOADER]&quot; -PreviousLegacyOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODLEGACYOWNSMELONLOADER]&quot; -MsiUiLevel &quot;[UILevel]&quot; -BepInExWarningShown &quot;[BEPINEXWARNINGSHOWN]&quot;" />
 
     <CustomAction
       Id="SetUninstallOwnedMelonLoaderData"
@@ -276,6 +295,10 @@
       Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#UninstallMelonLoaderScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot;" />
 
     <InstallExecuteSequence>
+      <!-- Reset unconditionally (including quiet installs) so a stale or
+           externally supplied BEPINEXWARNINGSHOWN can never suppress the
+           warning; only the preflight sets it, after an actual Yes. -->
+      <Custom Action="BepInExPreflight" Before="InstallValidate" Condition="NOT Installed AND UILevel &gt;= 4" />
       <Custom Action="SetBuildAndInstallKingdomModData" Before="BuildAndInstallKingdomMod" Condition="NOT Installed" />
       <Custom Action="SetUninstallOwnedMelonLoaderData" Before="UninstallOwnedMelonLoader" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="BuildAndInstallKingdomMod" After="InstallFiles" Condition="NOT Installed" />
