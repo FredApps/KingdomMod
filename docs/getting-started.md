@@ -43,8 +43,8 @@ KingdomMod is built on MelonLoader, which cannot reliably run at the same time
 as BepInEx (the loader some Nexus Mods mods require). If BepInEx is detected in
 the game folder, the installer warns you before changing anything and lets you
 cancel; it never removes or modifies your BepInEx install. To use KingdomMod,
-remove BepInEx first (the `BepInEx` folder, `winhttp.dll`, and
-`doorstop_config.ini`), then run the installer again.
+remove BepInEx first (the `BepInEx` folder, `winhttp.dll`,
+`doorstop_config.ini`, and `.doorstop_version` if present), then run the installer again.
 
 For unattended installs, pass the same consent explicitly:
 

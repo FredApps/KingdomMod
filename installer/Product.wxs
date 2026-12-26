@@ -14,6 +14,7 @@
     <Icon Id="KingdomModIcon" SourceFile="$(var.InstallerDir)\assets\KingdomMod.ico" />
 
     <Property Id="DEFENDEREXCLUSIONACCEPTED" Secure="yes" />
+    <Property Id="BEPINEXWARNINGSHOWN" Secure="yes" />
     <Property Id="ARPPRODUCTICON" Value="KingdomModIcon" />
 
     <Property Id="PREVIOUSKINGDOMMODINSTALLFOLDER_RAW" Secure="yes">
@@ -249,6 +250,19 @@
       <ComponentGroupRef Id="KingdomModPayload" />
     </Feature>
 
+
+    <!-- Immediate preflight, sequenced before InstallValidate so it runs
+         before InstallFiles or any other side effect (including on major
+         upgrade): if BepInEx is present, warn and let the user cancel with
+         nothing changed. Quiet installs skip it; the deferred script logs
+         the warning there. KM_BEPINEX_DIALOG is a test fixture hook. -->
+    <CustomAction
+      Id="BepInExPreflight"
+      Directory="INSTALLFOLDER"
+      Execute="immediate"
+      Return="check"
+      ExeCommand="[System64Folder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -Command &quot;&amp; { param($g) $g=$g.TrimEnd('\.'); $m=@(); if (Test-Path -LiteralPath (Join-Path $g 'BepInEx') -PathType Container) { $m+='BepInEx folder' }; if ((Test-Path -LiteralPath (Join-Path $g 'winhttp.dll')) -and (Test-Path -LiteralPath (Join-Path $g 'doorstop_config.ini'))) { $m+='winhttp.dll + doorstop_config.ini (UnityDoorstop)' }; if (Test-Path -LiteralPath (Join-Path $g '.doorstop_version')) { $m+='.doorstop_version' }; if ($m.Count -eq 0) { exit 0 }; $msg='BepInEx appears to be installed in this game folder:' + [Environment]::NewLine + [Environment]::NewLine + $g + [Environment]::NewLine + [Environment]::NewLine + 'Detected: ' + ($m -join '; ') + [Environment]::NewLine + [Environment]::NewLine + 'KingdomMod is built on MelonLoader. BepInEx and MelonLoader cannot reliably run at the same time: the game may crash, or one loader''s mods may stop working. KingdomMod does not remove or change your BepInEx install.' + [Environment]::NewLine + [Environment]::NewLine + 'To use KingdomMod, remove BepInEx first (the BepInEx folder, winhttp.dll, doorstop_config.ini, and .doorstop_version if present), then run this installer again.' + [Environment]::NewLine + [Environment]::NewLine + 'Choose Yes to continue installing KingdomMod anyway, or No to cancel without changing anything.'; if ($env:KM_BEPINEX_DIALOG -eq 'Yes') { exit 0 }; if ($env:KM_BEPINEX_DIALOG -eq 'No') { exit 1 }; if ($env:KM_BEPINEX_DIALOG -eq 'Fail') { exit 1 }; try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; $r=[System.Windows.Forms.MessageBox]::Show($msg,'KingdomMod: BepInEx detected',[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Warning,[System.Windows.Forms.MessageBoxDefaultButton]::Button2); if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { exit 0 } else { exit 1 } } catch { exit 1 } } '[INSTALLFOLDER].'&quot;" />
+
     <CustomAction
       Id="BuildAndInstallKingdomMod"
       Directory="INSTALLFOLDER"
@@ -268,14 +282,17 @@
     <CustomAction
       Id="SetBuildAndInstallKingdomModData"
       Property="BuildAndInstallKingdomMod"
-      Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#BuildAndInstallScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot; -DefenderExclusionAccepted &quot;[DEFENDEREXCLUSIONACCEPTED]&quot; -PreviousInstallFolder &quot;[PREVIOUSKINGDOMMODINSTALLFOLDER]&quot; -PreviousOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODOWNSMELONLOADER]&quot; -PreviousLegacyOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODLEGACYOWNSMELONLOADER]&quot; -MsiUiLevel &quot;[UILevel]&quot;" />
+      Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#BuildAndInstallScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot; -DefenderExclusionAccepted &quot;[DEFENDEREXCLUSIONACCEPTED]&quot; -PreviousInstallFolder &quot;[PREVIOUSKINGDOMMODINSTALLFOLDER]&quot; -PreviousOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODOWNSMELONLOADER]&quot; -PreviousLegacyOwnsMelonLoader &quot;[PREVIOUSKINGDOMMODLEGACYOWNSMELONLOADER]&quot; -MsiUiLevel &quot;[UILevel]&quot; -BepInExWarningShown &quot;[BEPINEXWARNINGSHOWN]&quot;" />
 
     <CustomAction
       Id="SetUninstallOwnedMelonLoaderData"
       Property="UninstallOwnedMelonLoader"
       Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#UninstallMelonLoaderScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot;" />
 
+    <SetProperty Id="BEPINEXWARNINGSHOWN" Action="SetBepInExWarningShown" Value="1" Before="SetBuildAndInstallKingdomModData" Sequence="execute" Condition="NOT Installed AND UILevel &gt;= 4" />
+
     <InstallExecuteSequence>
+      <Custom Action="BepInExPreflight" Before="InstallValidate" Condition="NOT Installed AND UILevel &gt;= 4" />
       <Custom Action="SetBuildAndInstallKingdomModData" Before="BuildAndInstallKingdomMod" Condition="NOT Installed" />
       <Custom Action="SetUninstallOwnedMelonLoaderData" Before="UninstallOwnedMelonLoader" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="BuildAndInstallKingdomMod" After="InstallFiles" Condition="NOT Installed" />
