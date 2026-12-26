@@ -808,12 +808,6 @@ Choose Yes to continue installing KingdomMod anyway, or No to cancel without cha
     }
 
     $continue = $null
-    # Test fixture hook (never set by the MSI): KM_BEPINEX_DIALOG=Yes|No|Fail
-    # exercises the interactive branches without a person clicking.
-    if ($env:KM_BEPINEX_DIALOG -eq 'Yes') { $continue = $true }
-    elseif ($env:KM_BEPINEX_DIALOG -eq 'No') { $continue = $false }
-    elseif ($env:KM_BEPINEX_DIALOG -eq 'Fail') { $continue = $null }
-    else {
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         $result = [System.Windows.Forms.MessageBox]::Show(
@@ -833,7 +827,6 @@ Choose Yes to continue installing KingdomMod anyway, or No to cancel without cha
         } catch {
             Write-Host "Could not show BepInEx warning dialog: $($_.Exception.Message)"
         }
-    }
     }
 
     if ($null -eq $continue) {

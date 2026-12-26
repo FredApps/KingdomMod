@@ -254,14 +254,18 @@
     <!-- Immediate preflight, sequenced before InstallValidate so it runs
          before InstallFiles or any other side effect (including on major
          upgrade): if BepInEx is present, warn and let the user cancel with
-         nothing changed. Quiet installs skip it; the deferred script logs
-         the warning there. KM_BEPINEX_DIALOG is a test fixture hook. -->
+         nothing changed. The game folder is read from the INSTALLFOLDER
+         property inside the script, never embedded in script text. Quiet
+         installs skip it; the deferred script logs the warning there. The
+         script sets BEPINEXWARNINGSHOWN only when a warning was actually
+         shown and accepted. -->
+    <Binary Id="BepInExPreflightScript" SourceFile="$(var.InstallerDir)\scripts\BepInExPreflight.vbs" />
     <CustomAction
       Id="BepInExPreflight"
-      Directory="INSTALLFOLDER"
+      BinaryKey="BepInExPreflightScript"
+      VBScriptCall="BepInExPreflight"
       Execute="immediate"
-      Return="check"
-      ExeCommand="[System64Folder]WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -Command &quot;&amp; { param($g) $g=$g.TrimEnd('\.'); $m=@(); if (Test-Path -LiteralPath (Join-Path $g 'BepInEx') -PathType Container) { $m+='BepInEx folder' }; if ((Test-Path -LiteralPath (Join-Path $g 'winhttp.dll')) -and (Test-Path -LiteralPath (Join-Path $g 'doorstop_config.ini'))) { $m+='winhttp.dll + doorstop_config.ini (UnityDoorstop)' }; if (Test-Path -LiteralPath (Join-Path $g '.doorstop_version')) { $m+='.doorstop_version' }; if ($m.Count -eq 0) { exit 0 }; $msg='BepInEx appears to be installed in this game folder:' + [Environment]::NewLine + [Environment]::NewLine + $g + [Environment]::NewLine + [Environment]::NewLine + 'Detected: ' + ($m -join '; ') + [Environment]::NewLine + [Environment]::NewLine + 'KingdomMod is built on MelonLoader. BepInEx and MelonLoader cannot reliably run at the same time: the game may crash, or one loader''s mods may stop working. KingdomMod does not remove or change your BepInEx install.' + [Environment]::NewLine + [Environment]::NewLine + 'To use KingdomMod, remove BepInEx first (the BepInEx folder, winhttp.dll, doorstop_config.ini, and .doorstop_version if present), then run this installer again.' + [Environment]::NewLine + [Environment]::NewLine + 'Choose Yes to continue installing KingdomMod anyway, or No to cancel without changing anything.'; if ($env:KM_BEPINEX_DIALOG -eq 'Yes') { exit 0 }; if ($env:KM_BEPINEX_DIALOG -eq 'No') { exit 1 }; if ($env:KM_BEPINEX_DIALOG -eq 'Fail') { exit 1 }; try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; $r=[System.Windows.Forms.MessageBox]::Show($msg,'KingdomMod: BepInEx detected',[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Warning,[System.Windows.Forms.MessageBoxDefaultButton]::Button2); if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { exit 0 } else { exit 1 } } catch { exit 1 } } '[INSTALLFOLDER].'&quot;" />
+      Return="check" />
 
     <CustomAction
       Id="BuildAndInstallKingdomMod"
@@ -288,8 +292,6 @@
       Id="SetUninstallOwnedMelonLoaderData"
       Property="UninstallOwnedMelonLoader"
       Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#UninstallMelonLoaderScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot;" />
-
-    <SetProperty Id="BEPINEXWARNINGSHOWN" Action="SetBepInExWarningShown" Value="1" Before="SetBuildAndInstallKingdomModData" Sequence="execute" Condition="NOT Installed AND UILevel &gt;= 4" />
 
     <InstallExecuteSequence>
       <Custom Action="BepInExPreflight" Before="InstallValidate" Condition="NOT Installed AND UILevel &gt;= 4" />
