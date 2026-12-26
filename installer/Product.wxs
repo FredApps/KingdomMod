@@ -262,7 +262,7 @@
     <Binary Id="BepInExPreflightScript" SourceFile="$(var.InstallerDir)\scripts\BepInExPreflight.vbs" />
     <CustomAction
       Id="BepInExPreflight"
-      BinaryKey="BepInExPreflightScript"
+      BinaryRef="BepInExPreflightScript"
       VBScriptCall="BepInExPreflight"
       Execute="immediate"
       Return="check" />
