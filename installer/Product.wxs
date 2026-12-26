@@ -294,6 +294,10 @@
       Value="-NoProfile -ExecutionPolicy Bypass -File &quot;[#UninstallMelonLoaderScript]&quot; -GameDir &quot;[INSTALLFOLDER].&quot;" />
 
     <InstallExecuteSequence>
+      <!-- Reset unconditionally (including quiet installs) so a stale or
+           externally supplied BEPINEXWARNINGSHOWN can never suppress the
+           warning; only the preflight sets it, after an actual Yes. -->
+      <SetProperty Id="BEPINEXWARNINGSHOWN" Action="ResetBepInExWarningShown" Value="" Before="BepInExPreflight" Sequence="execute" />
       <Custom Action="BepInExPreflight" Before="InstallValidate" Condition="NOT Installed AND UILevel &gt;= 4" />
       <Custom Action="SetBuildAndInstallKingdomModData" Before="BuildAndInstallKingdomMod" Condition="NOT Installed" />
       <Custom Action="SetUninstallOwnedMelonLoaderData" Before="UninstallOwnedMelonLoader" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />

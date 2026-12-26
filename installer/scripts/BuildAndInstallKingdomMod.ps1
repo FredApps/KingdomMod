@@ -767,11 +767,11 @@ function Get-BepInExMarkers {
     if (Test-Path -LiteralPath (Join-Path $GameDir 'BepInEx') -PathType Container) {
         $markers += 'BepInEx folder'
     }
-    if ((Test-Path -LiteralPath (Join-Path $GameDir 'winhttp.dll')) -and
-        (Test-Path -LiteralPath (Join-Path $GameDir 'doorstop_config.ini'))) {
+    if ((Test-Path -LiteralPath (Join-Path $GameDir 'winhttp.dll') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $GameDir 'doorstop_config.ini') -PathType Leaf)) {
         $markers += 'winhttp.dll + doorstop_config.ini (UnityDoorstop)'
     }
-    if (Test-Path -LiteralPath (Join-Path $GameDir '.doorstop_version')) {
+    if (Test-Path -LiteralPath (Join-Path $GameDir '.doorstop_version') -PathType Leaf) {
         $markers += '.doorstop_version'
     }
     return $markers
@@ -798,7 +798,8 @@ Choose Yes to continue installing KingdomMod anyway, or No to cancel without cha
 "@
 
     Write-Warning $message
-    if (Test-InstallerTruthy -Value $BepInExWarningShown) {
+    # Only the exact affirmative value the preflight sets counts.
+    if ($BepInExWarningShown -eq '1') {
         Write-Host 'BepInEx warning was already shown by the MSI preflight before any files were installed; continuing as the user chose there.'
         return
     }
