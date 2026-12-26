@@ -127,6 +127,7 @@
 
     <Property Id="INSTALLFOLDER" Secure="yes" />
 
+    <SetProperty Id="BEPINEXWARNINGSHOWN" Action="ResetBepInExWarningShown" Value="" Before="BepInExPreflight" Sequence="execute" />
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderFromPreviousKingdomMod" Value="[PREVIOUSKINGDOMMODINSTALLFOLDER_RAW]" Before="CostFinalize" Sequence="both" Condition="PREVIOUSKINGDOMMODINSTALLFOLDER" />
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderFromSteamHkcuApp" Value="[STEAMKINGDOMTWOCROWNSFOLDER_HKCU_RAW]" Before="CostFinalize" Sequence="both" Condition="NOT INSTALLFOLDER AND STEAMKINGDOMTWOCROWNSFOLDER_HKCU AND NOT Installed" />
     <SetProperty Id="INSTALLFOLDER" Action="SetInstallFolderFromSteam" Value="[STEAMKINGDOMTWOCROWNSFOLDER_RAW]" Before="CostFinalize" Sequence="both" Condition="NOT INSTALLFOLDER AND STEAMKINGDOMTWOCROWNSFOLDER AND NOT Installed" />
@@ -297,7 +298,6 @@
       <!-- Reset unconditionally (including quiet installs) so a stale or
            externally supplied BEPINEXWARNINGSHOWN can never suppress the
            warning; only the preflight sets it, after an actual Yes. -->
-      <SetProperty Id="BEPINEXWARNINGSHOWN" Action="ResetBepInExWarningShown" Value="" Before="BepInExPreflight" Sequence="execute" />
       <Custom Action="BepInExPreflight" Before="InstallValidate" Condition="NOT Installed AND UILevel &gt;= 4" />
       <Custom Action="SetBuildAndInstallKingdomModData" Before="BuildAndInstallKingdomMod" Condition="NOT Installed" />
       <Custom Action="SetUninstallOwnedMelonLoaderData" Before="UninstallOwnedMelonLoader" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
